@@ -205,3 +205,107 @@ python -m unittest -v
 ```
 
 The tests validate scheduler results, random-input invariants, context switches, priority aging, deadlines, queues, and Excel/CSV/PNG exports.
+
+---
+
+## 👥 Team
+
+<div align="center">
+  
+  <!-- Row 1: 2 Members -->
+  <table align="center">
+    <tr>
+      <!-- Saad Ali Rizvi -->
+      <td align="center" width="220" style="border: 1px solid #30363d; border-radius: 10px; background-color: #0d1117; padding: 15px; vertical-align: top;">
+        <a href="https://github.com/Blue-Rangoon">
+          <img src="https://github.com/Blue-Rangoon.png" width="90" style="border-radius: 50%; border: 3px solid #58a6ff;" alt="Saad Ali Rizvi Avatar"/>
+          <br /><br />
+          <font size="3" color="#58a6ff"><b>Saad Ali Rizvi</b></font>
+        </a>
+        <br />
+        <font size="2" color="#8b949e">Frontend Developer</font>
+        <br /><br />
+        <a href="https://github.com/Blue-Rangoon">
+          <img src="https://img.shields.io/badge/GitHub-181717?style=flat-square&logo=github&logoColor=white" alt="GitHub Profile" />
+        </a>
+        <a href="https://linkedin.com/saad-ali-rizvi">
+          <img src="https://img.shields.io/badge/LinkedIn-0A66C2?style=flat-square&logo=linkedin&logoColor=white" alt="LinkedIn Profile" />
+        </a>
+      </td>
+      <!-- Laiba Idrees -->
+      <td align="center" width="220" style="border: 1px solid #30363d; border-radius: 10px; background-color: #0d1117; padding: 15px; vertical-align: top;">
+        <a href="https://github.com/laiba7826">
+          <img src="https://github.com/laiba7826.png" width="90" style="border-radius: 50%; border: 3px solid #58a6ff;" alt="Laiba Idrees Avatar"/>
+          <br /><br />
+          <font size="3" color="#58a6ff"><b>Laiba Idrees</b></font>
+        </a>
+        <br />
+        <font size="2" color="#8b949e">Backend Engineer</font>
+        <br /><br />
+        <a href="https://github.com/laiba7826">
+          <img src="https://img.shields.io/badge/GitHub-181717?style=flat-square&logo=github&logoColor=white" alt="GitHub Profile" />
+        </a>
+        <a href="https://www.linkedin.com/in/laiba-idrees-a14758319">
+          <img src="https://img.shields.io/badge/LinkedIn-0A66C2?style=flat-square&logo=linkedin&logoColor=white" alt="LinkedIn Profile" />
+        </a>
+      </td>
+    </tr>
+  </table>
+  
+  <br />
+
+  <!-- Row 2: 2 Members -->
+  <table align="center">
+    <tr>
+      <!-- Syed Anas Hasan -->
+      <td align="center" width="220" style="border: 1px solid #30363d; border-radius: 10px; background-color: #0d1117; padding: 15px; vertical-align: top;">
+        <a href="https://github.com/24fa-035-se-cell">
+          <img src="https://github.com/24fa-035-se-cell.png" width="90" style="border-radius: 50%; border: 3px solid #58a6ff;" alt="Syed Anas Hasan Avatar"/>
+          <br /><br />
+          <font size="3" color="#58a6ff"><b>Syed Anas Hasan</b></font>
+        </a>
+        <br />
+        <font size="2" color="#8b949e">Integration & Technical Specialist</font>
+        <br /><br />
+        <a href="https://github.com/24fa-035-se-cell">
+          <img src="https://img.shields.io/badge/GitHub-181717?style=flat-square&logo=github&logoColor=white" alt="GitHub Profile" />
+        </a>
+        <a href="https://www.linkedin.com/in/anas19/">
+          <img src="https://img.shields.io/badge/LinkedIn-0A66C2?style=flat-square&logo=linkedin&logoColor=white" alt="LinkedIn Profile" />
+        </a>
+      </td>
+      <!-- Alishba Batool -->
+      <td align="center" width="220" style="border: 1px solid #30363d; border-radius: 10px; background-color: #0d1117; padding: 15px; vertical-align: top;">
+        <a href="https://github.com/Alishba87542">
+          <img src="https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTxuTto5c65WOlC9PrLY5ngGnBDRsI_KvsoFEt-SMaVVQ&s=10" width="90" style="border-radius: 50%; border: 3px solid #58a6ff;" alt="Alishba Batool Avatar"/>
+          <br /><br />
+          <font size="3" color="#58a6ff"><b>Alishba Batool</b></font>
+        </a>
+        <br />
+        <font size="2" color="#8b949e">Research & Documentation</font>
+        <br /><br />
+        <a href="https://github.com/Alishba87542">
+          <img src="https://img.shields.io/badge/GitHub-181717?style=flat-square&logo=github&logoColor=white" alt="GitHub Profile" />
+        </a>
+        <a href="https://www.linkedin.com/in/alishba-batool-12b851355/">
+          <img src="https://img.shields.io/badge/LinkedIn-0A66C2?style=flat-square&logo=linkedin&logoColor=white" alt="LinkedIn Profile" />
+        </a>
+      </td>
+    </tr>
+  </table>
+
+</div>
+
+---
+
+## ## Built with ♥ and lots of coffee.
+
+<div align="center">
+
+*Built with passion by Student Development Team*
+
+![Python](https://img.shields.io/badge/Made%20with-Python-3776AB?style=for-the-badge&logo=python&logoColor=white)
+![Flask](https://img.shields.io/badge/Made%20with-QtCore-000000?style=for-the-badge&logo=qt&logoColor=white)
+![Love](https://img.shields.io/badge/Made%20with-♥-FF6B6B?style=for-the-badge)
+
+*© 2026 Quantum - CPU Scheduling Simulator. All rights reserved.*
