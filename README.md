@@ -33,7 +33,7 @@ Priority convention, priority aging, context-switch time, quantum, queue configu
 - Enter, edit, add, delete, duplicate, clear, and randomly generate processes.
 - Import process data from Excel (`.xlsx`) or CSV (`.csv`).
 - Download an Excel process template.
-- Run one algorithm or compare all 15 algorithms.
+- Run one algorithm or compare all 11 algorithms.
 - Display Gantt charts in the main window or in a separate window.
 - Replay scheduling decisions step by step.
 - View waiting, turnaround, completion, response, utilization, throughput, idle time, and context-switch metrics.
@@ -58,7 +58,7 @@ Switch between light and dark themes to use the simulator in either interface st
 
 ![FCFS summary](assets/fcfs-summary.png)
 
-The summary view explains the overall execution order and provides process-by-process details about completion, turnaround, waiting, response, and deadline results.
+The summary view explains the overall execution order and provides process-by-process details about completion, turnaround, waiting, and response results.
 
 ### Step-by-Step Execution
 
@@ -147,7 +147,7 @@ deactivate
 
 ## Using the Simulator
 
-1. Set each process's arrival time, burst time, and optional priority, queue, or deadline.
+1. Set each process's arrival time, burst time, and optional priority or queue.
 2. Configure the required quantum, context-switch time, priority convention, aging or queue levels.
 3. Select an algorithm and run it.
 4. Use the Results, Summary, Steps, or Gantt views to inspect the outcome.
@@ -165,16 +165,15 @@ The first row must contain the column headers. Supported header aliases include 
 | `Burst Time` | Yes | All algorithms |
 | `Priority` | No | Priority, and MLQ algorithms |
 | `Queue` | No | Multilevel Queue |
-| `Deadline` | No | Earliest Deadline First |
 
 Example:
 
-| PID | Arrival Time | Burst Time | Priority | Queue | Deadline |
-|---|---:|---:|---:|---:|---:|
-| P1 | 0 | 5 | 2 | 0 | 12 |
-| P2 | 1 | 3 | 1 | 0 | 6 |
-| P3 | 2 | 8 | 4 | 1 | 30 |
-| P4 | 3 | 6 | 3 | 1 | 20 |
+| PID | Arrival Time | Burst Time | Priority | Queue |
+|---|---:|---:|---:|---:|
+| P1 | 0 | 5 | 2 | 0 |
+| P2 | 1 | 3 | 1 | 0 |
+| P3 | 2 | 8 | 4 | 1 |
+| P4 | 3 | 6 | 3 | 1 |
 
 `Arrival Time` and `Burst Time` must be numbers. Arrival time cannot be negative, and burst time must be greater than zero.
 
@@ -204,4 +203,4 @@ Run the test suite from the project root:
 python -m unittest -v
 ```
 
-The tests validate scheduler results, random-input invariants, context switches, priority aging, deadlines, queues, and Excel/CSV/PNG exports.
+The tests validate scheduler results, random-input invariants, context switches, priority aging, queues, and Excel/CSV/PNG exports.

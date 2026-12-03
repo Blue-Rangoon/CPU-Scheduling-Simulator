@@ -8,12 +8,10 @@ simulation loop which records, for every CPU slice, a detailed `Step`
 from __future__ import annotations
 
 import colorsys
-import random
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Tuple
 
 EPS = 1e-9
-INF = float("inf")
 
 
 # --------------------------------------------------------------------------- #
@@ -26,7 +24,6 @@ class ProcessInput:
     bt: float
     priority: int = 0
     queue_level: int = 0               # for Multilevel Queue (0 = highest)
-    deadline: Optional[float] = None   # absolute deadline (EDF)
 
 
 @dataclass
@@ -35,12 +32,9 @@ class SchedOptions:
     cs_time: float = 0.0
     high_is_priority: bool = False     # False -> lower number = higher priority
     aging: float = 0.0                 # 0 = off; else priority improves by 1 / interval
-    seed: int = 1                      # lottery
     # Multilevel Queue: one (algorithm, quantum) per queue. algo in FCFS/RR/SJF/PRIORITY
     mlq_levels: List[Tuple[str, float]] = field(
         default_factory=lambda: [("RR", 2.0), ("SJF", 0.0), ("FCFS", 0.0)])
-    # Multilevel Feedback Queue: quantum of each level, last level is FCFS
-    mlfq_quanta: List[float] = field(default_factory=lambda: [2.0, 4.0])
 
 
 @dataclass
@@ -89,11 +83,6 @@ class ProcessResult:
     rt: float
     first_start: float
     preemptions: int
-    deadline: Optional[float] = None
-
-    @property
-    def deadline_met(self) -> Optional[bool]:
-        return None if self.deadline is None else self.ct <= self.deadline + EPS
 
 
 @dataclass
@@ -172,17 +161,8 @@ ALGOS: List[AlgoInfo] = [
     AlgoInfo("HRRN", "Highest Response Ratio Next (HRRN)", "Non-preemptive", 0.14,
              "Picks the process with the highest (wait + burst) / burst ratio.", "Arrival, Burst"),
     AlgoInfo("MLQ", "Multilevel Queue (MLQ)", "Preemptive (between queues)", 0.55,
-             "Fixed queues with strict priority between them; every queue has its own algorithm.",
+             "Fixed queues (Q0 highest) with strict preemption between queues; higher-priority queues preempt lower ones.",
              "Arrival, Burst, Queue, Priority"),
-    AlgoInfo("MLFQ", "Multilevel Feedback Queue (MLFQ)", "Preemptive", 0.28,
-             "Processes start in the top queue and are demoted when they use up their quantum.",
-             "Arrival, Burst, Quanta"),
-    AlgoInfo("EDF", "Earliest Deadline First (EDF)", "Preemptive", 0.97,
-             "The process with the nearest deadline runs first.", "Arrival, Burst, Deadline"),
-    AlgoInfo("LOTTERY", "Lottery Scheduling", "Preemptive", 0.17,
-             "Each quantum a random ticket is drawn; tickets depend on priority.", "Arrival, Burst, Priority, Quantum, Seed"),
-    AlgoInfo("STRIDE", "Stride Scheduling", "Preemptive", 0.45,
-             "Deterministic proportional share: smallest 'pass' value runs next.", "Arrival, Burst, Priority, Quantum"),
 ]
 ALGO_BY_KEY: Dict[str, AlgoInfo] = {a.key: a for a in ALGOS}
 
@@ -278,12 +258,6 @@ class _Sim:
         p = self.prio(pid)
         return -p if self.opts.high_is_priority else p
 
-    def tickets(self, pid: str) -> int:
-        ps = [q.priority for q in self.procs]
-        if self.opts.high_is_priority:
-            return max(1, int(self.byid[pid].priority) + 1 - min(0, min(ps)))
-        return max(1, int(max(ps) - self.byid[pid].priority + 1))
-
     # recording
     def snapshot(self) -> Dict[str, float]:
         return {p: self.rem[p] for p in self.ready_ordered()}
@@ -304,13 +278,14 @@ class _Sim:
 
     def add_cs(self, cs: float, frm: str, to: str):
         self.admit(self.t)
-        self.segs.append(GanttSegment("CS", self.t, self.t + cs, "cs"))
-        self.steps.append(Step(len(self.steps) + 1, "cs", self.t, self.t + cs, "CS",
+        end = round(self.t + cs, 6)
+        self.segs.append(GanttSegment("CS", self.t, end, "cs"))
+        self.steps.append(Step(len(self.steps) + 1, "cs", self.t, end, "CS",
                                [p for p in self.ready_ordered() if p != to], self.snapshot(),
                                self.flush_events(),
                                f"Context switch {frm} → {to} costs {_fmt(cs)} units.",
                                "Overhead"))
-        self.t += cs
+        self.t = end
         self.cs_count += 1
         self.admit(self.t)
 
@@ -418,22 +393,14 @@ class QuantumPolicy(Policy):
         pass
 
 
-class StridePolicy(QuantumPolicy):
-    def init(self, s):
-        s.extra["pass"] = {p.pid: 0.0 for p in s.procs}
-
-    def post(self, s, pid, L, fin):
-        s.extra["pass"][pid] += (1000.0 / s.tickets(pid)) * (L / self.q)
-
-
 class MultiLevel(Policy):
-    def __init__(self, levels, feedback, opts):
-        self.levels, self.feedback, self.opts = levels, feedback, opts
+    def __init__(self, levels, opts):
+        self.levels, self.opts = levels, opts
 
     def init(self, s):
         top = len(self.levels) - 1
         for p in s.procs:
-            s.level[p.pid] = 0 if self.feedback else min(max(int(p.queue_level), 0), top)
+            s.level[p.pid] = min(max(int(p.queue_level), 0), top)
 
     def pick(self, s, ready):
         lv = min(s.level[p] for p in ready)
@@ -459,10 +426,7 @@ class MultiLevel(Policy):
                 s.qleft[pid] = q
             L = min(L, s.qleft[pid])
         top = len(self.levels) - 1
-        if self.feedback:
-            na = s.next_arrival() if lv > 0 else None
-        else:
-            na = s.next_arrival(lambda p: min(max(int(p.queue_level), 0), top) < lv)
+        na = s.next_arrival(lambda p: min(max(int(p.queue_level), 0), top) < lv)
         if na is not None:
             L = min(L, na - s.t)
         return L
@@ -474,11 +438,7 @@ class MultiLevel(Policy):
         if algo == "RR" and q > 0:
             s.qleft[pid] = s.qleft.get(pid, 0) - L
             if not fin and s.qleft[pid] <= EPS:
-                if self.feedback and lv < len(self.levels) - 1:
-                    s.level[pid] = lv + 1
-                    s.events.append(f"{pid} used its quantum and is demoted to Q{lv + 1}")
-                else:
-                    s.events.append(f"{pid} used its quantum and goes to the back of Q{lv}")
+                s.events.append(f"{pid} used its quantum and goes to the back of Q{lv}")
                 s.seq[pid] = s.new_seq()
 
 
@@ -533,7 +493,7 @@ def _build_output(s: _Sim, key: str, opts: SchedOptions) -> ScheduleOutput:
         rt = round(s.first[p.pid] - p.at, 2)
         results.append(ProcessResult(p.pid, p.at, p.bt, p.priority, s.final_prio.get(p.pid, p.priority),
                                      p.queue_level, ct, tat, wt, rt, s.first[p.pid],
-                                     s.preempt[p.pid], p.deadline))
+                                     s.preempt[p.pid]))
     n = len(results)
     end = max((g.end for g in s.segs), default=0.0)
     total_bt = sum(p.bt for p in s.procs)
@@ -556,9 +516,9 @@ def _build_output(s: _Sim, key: str, opts: SchedOptions) -> ScheduleOutput:
 
 def _options_text(key: str, o: SchedOptions) -> str:
     parts = []
-    if key in ("RR", "PRIO_RR", "LOTTERY", "STRIDE"):
+    if key in ("RR", "PRIO_RR"):
         parts.append(f"Time quantum = {_fmt(o.quantum)}")
-    if key in ("PRIO_NP", "PRIO_P", "PRIO_RR", "LOTTERY", "STRIDE", "MLQ"):
+    if key in ("PRIO_NP", "PRIO_P", "PRIO_RR", "MLQ"):
         parts.append("Higher number = higher priority" if o.high_is_priority
                      else "Lower number = higher priority")
     if key in ("PRIO_NP", "PRIO_P", "PRIO_RR") and o.aging > 0:
@@ -566,11 +526,7 @@ def _options_text(key: str, o: SchedOptions) -> str:
     if key == "MLQ":
         parts.append("Queues: " + ", ".join(
             f"Q{i}={a}" + (f"(q={_fmt(q)})" if a == "RR" else "") for i, (a, q) in enumerate(o.mlq_levels)))
-    if key == "MLFQ":
-        parts.append("Quanta: " + ", ".join(_fmt(q) for q in o.mlfq_quanta) + ", last queue FCFS")
-    if key == "LOTTERY":
-        parts.append(f"Seed = {o.seed}")
-    parts.append(f"Context switch = {_fmt(o.cs_time)}")
+    parts.append(f"Context switch = {_fmt(max(0.0, float(o.cs_time)))}")
     return " · ".join(parts)
 
 
@@ -588,8 +544,6 @@ def build_summary(o: ScheduleOutput) -> List[str]:
                f"It waited {_fmt(r.wt)} units in total and its turnaround time was {_fmt(r.tat)}.")
         if r.preemptions:
             txt += f" It was preempted {r.preemptions} time(s)."
-        if r.deadline is not None:
-            txt += " Deadline " + (f"met ({_fmt(r.deadline)})." if r.deadline_met else f"MISSED ({_fmt(r.deadline)}).")
         L.append(txt)
     if o.results:
         w = max(o.results, key=lambda r: r.wt)
@@ -642,33 +596,12 @@ def run_algorithm(key: str, procs: List[ProcessInput], opts: Optional[SchedOptio
         ratio = lambda s, p: (s.t - s.byid[p].at + s.byid[p].bt) / s.byid[p].bt
         pol = KeyPolicy(lambda s, p: -ratio(s, p), lambda s, p: f"{ratio(s, p):.2f}", "Highest response ratio")
     elif key == "MLQ":
-        pol = MultiLevel([(a, qq) for a, qq in opts.mlq_levels], False, opts)
-    elif key == "MLFQ":
-        lv = [("RR", qq) for qq in opts.mlfq_quanta] + [("FCFS", 0.0)]
-        pol = MultiLevel(lv, True, opts)
-    elif key == "EDF":
-        dl = lambda s, p: s.byid[p].deadline if s.byid[p].deadline is not None else INF
-        pol = KeyPolicy(dl, lambda s, p: "-" if dl(s, p) == INF else _fmt(dl(s, p)), "Nearest deadline",
-                        preemptive=True, sticky=True)
-    elif key == "LOTTERY":
-        rng = random.Random(opts.seed)
-
-        def pick(s, r):
-            r = sorted(r, key=lambda p: s.seq[p])
-            tot = sum(s.tickets(p) for p in r)
-            draw = rng.randint(1, tot)
-            acc = 0
-            for p in r:
-                acc += s.tickets(p)
-                if draw <= acc:
-                    return p, f"Lottery: ticket #{draw} of {tot} drawn → {p} (holds {s.tickets(p)} tickets)."
-        pol = QuantumPolicy(q, pick)
-    elif key == "STRIDE":
-        def pick(s, r):
-            b = min(r, key=lambda p: (s.extra["pass"][p], s.seq[p]))
-            return b, (f"Smallest pass value: {b}({s.extra['pass'][b]:.0f}), "
-                       f"stride {1000 / s.tickets(b):.0f} ({s.tickets(b)} tickets).")
-        pol = StridePolicy(q, pick)
+        if not opts.mlq_levels:
+            raise ValueError("Configure at least one queue level for Multilevel Queue (MLQ).")
+        for i, (q_algo, q_quantum) in enumerate(opts.mlq_levels):
+            if q_algo == "RR" and q_quantum <= 0:
+                raise ValueError(f"Queue Q{i} uses Round Robin and requires a time quantum > 0.")
+        pol = MultiLevel([(a, qq) for a, qq in opts.mlq_levels], opts)
     else:
         raise ValueError(f"Unknown algorithm: {key}")
     return _simulate(procs, opts, pol, key)
@@ -678,23 +611,140 @@ def run_all(procs: List[ProcessInput], opts: Optional[SchedOptions] = None) -> D
     return {a.key: run_algorithm(a.key, procs, opts) for a in ALGOS}
 
 
+def is_preemptive_mode(mode: str) -> bool:
+    """Return True when a scheduling mode string represents preemptive execution."""
+    m = mode.strip().lower()
+    return "preemptive" in m and not m.startswith("non")
+
+
+_SCORE_WEIGHTS = (
+    ("avg_wt", True, 0.30),
+    ("avg_tat", True, 0.25),
+    ("avg_rt", True, 0.20),
+    ("util", False, 0.15),
+    ("cs_overhead", True, 0.10),
+)
+
+
+def _norm_metric(values: List[float], lower_better: bool) -> List[float]:
+    mn, mx = min(values), max(values)
+    if abs(mx - mn) < EPS:
+        return [1.0] * len(values)
+    span = mx - mn
+    if lower_better:
+        return [(mx - v) / span for v in values]
+    return [(v - mn) / span for v in values]
+
+
+def _score_rows(rows: List[dict]) -> List[dict]:
+    if not rows:
+        return []
+    norms = {key: _norm_metric([float(r.get(key, 0.0)) for r in rows], lower) for key, lower, _ in _SCORE_WEIGHTS}
+    scored = []
+    for i, r in enumerate(rows):
+        row = dict(r)
+        row.setdefault("cs_overhead", 0.0)
+        total = sum(norms[key][i] * weight for key, _, weight in _SCORE_WEIGHTS)
+        row["score"] = round(total * 100.0, 1)
+        scored.append(row)
+    return scored
+
+
 def comparison_rows(outs: Dict[str, ScheduleOutput]) -> List[dict]:
     rows = []
     for k, o in outs.items():
         rows.append(dict(key=k, name=o.algorithm, mode=o.mode, avg_wt=o.avg_wt, avg_tat=o.avg_tat,
                          avg_rt=o.avg_rt, util=o.cpu_utilization, throughput=o.throughput,
-                         cs=o.cs_count, end=o.end_time))
-    return sorted(rows, key=lambda r: (r["avg_wt"], r["avg_tat"]))
+                         cs=o.cs_count, cs_overhead=o.cs_overhead, end=o.end_time))
+    scored = _score_rows(rows)
+    return sorted(scored, key=lambda r: (-r["score"], r["avg_wt"], r["avg_tat"], r["avg_rt"], r["cs_overhead"]))
+
+
+def best_algorithm_analysis(rows: List[dict]) -> dict:
+    """Evaluate comparison rows with a composite normalized score and workload-specific picks."""
+    if not rows:
+        return {}
+    scored = sorted(_score_rows(rows),
+                    key=lambda r: (-r["score"], r["avg_wt"], r["avg_tat"], r["avg_rt"], r["cs_overhead"]))
+    overall = scored[0]
+    interactive = min(scored, key=lambda r: (r["avg_rt"], r["avg_wt"], r["cs_overhead"], -r["score"]))
+
+    tat_norms = _norm_metric([float(r["avg_tat"]) for r in scored], True)
+    util_norms = _norm_metric([float(r["util"]) for r in scored], False)
+    batch_idx = max(range(len(scored)),
+                    key=lambda i: (0.5 * tat_norms[i] + 0.5 * util_norms[i],
+                                   -scored[i]["avg_tat"], scored[i]["util"], -scored[i]["avg_wt"]))
+    batch = scored[batch_idx]
+
+    bw = min(scored, key=lambda r: (r["avg_wt"], r["avg_tat"]))
+    bt = min(scored, key=lambda r: (r["avg_tat"], r["avg_wt"]))
+    br = min(scored, key=lambda r: (r["avg_rt"], r["avg_wt"]))
+    bu = max(scored, key=lambda r: (r["util"], -r["avg_tat"]))
+    mc = min(scored, key=lambda r: (r["cs_overhead"], r["cs"], r["avg_wt"]))
+    ww = max(scored, key=lambda r: r["avg_wt"])
+
+    wins = []
+    if abs(overall["avg_wt"] - bw["avg_wt"]) < EPS:
+        wins.append(f"lowest avg waiting time ({_fmt(overall['avg_wt'])})")
+    if abs(overall["avg_tat"] - bt["avg_tat"]) < EPS:
+        wins.append(f"lowest avg turnaround time ({_fmt(overall['avg_tat'])})")
+    if abs(overall["avg_rt"] - br["avg_rt"]) < EPS:
+        wins.append(f"lowest avg response time ({_fmt(overall['avg_rt'])})")
+    if (max(r["util"] for r in scored) - min(r["util"] for r in scored) >= EPS
+            and abs(overall["util"] - bu["util"]) < EPS):
+        wins.append(f"highest CPU utilization ({_fmt(overall['util'])}%)")
+    has_cs_diff = max(r["cs_overhead"] for r in scored) - min(r["cs_overhead"] for r in scored) >= EPS
+    if has_cs_diff and abs(overall["cs_overhead"] - mc["cs_overhead"]) < EPS:
+        wins.append(f"minimal context-switch overhead ({_fmt(overall['cs_overhead'])})")
+
+    if len(scored) == 1:
+        reason = f"Only algorithm in the current view (composite score {_fmt(overall['score'])}/100)."
+    elif wins:
+        joined = (f"{', '.join(wins[:-1])} and {wins[-1]}" if len(wins) > 1 else wins[0])
+        reason = f"Achieved the highest composite score ({_fmt(overall['score'])}/100) with {joined}."
+        if has_cs_diff and overall["cs_overhead"] > mc["cs_overhead"]:
+            reason += (f" Its waiting/turnaround gains outweighed "
+                       f"{_fmt(overall['cs_overhead'])} units of CS overhead.")
+        elif not has_cs_diff:
+            reason += f" Delivered {_fmt(overall['util'])}% CPU utilization with {_fmt(overall['cs_overhead'])} CS overhead."
+    else:
+        reason = (f"Achieved the best overall balance (composite score {_fmt(overall['score'])}/100) across "
+                  f"Avg WT ({_fmt(overall['avg_wt'])}), Avg TAT ({_fmt(overall['avg_tat'])}), "
+                  f"Avg RT ({_fmt(overall['avg_rt'])}), CPU ({_fmt(overall['util'])}%), "
+                  f"and CS overhead ({_fmt(overall['cs_overhead'])}).")
+
+    return {
+        "overall": overall,
+        "interactive": interactive,
+        "batch": batch,
+        "best_wt": bw,
+        "best_tat": bt,
+        "best_rt": br,
+        "best_util": bu,
+        "min_cs": mc,
+        "worst_wt": ww,
+        "reason": reason,
+        "interactive_reason": f"{interactive['name']} delivers the lowest Avg Response Time ({_fmt(interactive['avg_rt'])}).",
+        "batch_reason": f"{batch['name']} achieves Avg TAT {_fmt(batch['avg_tat'])} with {_fmt(batch['util'])}% CPU utilization.",
+        "scored_rows": scored,
+    }
+
+
+recommend_best_algorithm = best_algorithm_analysis
 
 
 def comparison_text(rows: List[dict]) -> List[str]:
-    if not rows:
+    rec = best_algorithm_analysis(rows)
+    if not rec:
         return []
-    bw = min(rows, key=lambda r: r["avg_wt"])
-    bt = min(rows, key=lambda r: r["avg_tat"])
-    br = min(rows, key=lambda r: r["avg_rt"])
-    ww = max(rows, key=lambda r: r["avg_wt"])
-    return [f"Best average waiting time: {bw['name']} ({_fmt(bw['avg_wt'])}).",
-            f"Best average turnaround time: {bt['name']} ({_fmt(bt['avg_tat'])}).",
-            f"Best average response time: {br['name']} ({_fmt(br['avg_rt'])}).",
-            f"Worst average waiting time: {ww['name']} ({_fmt(ww['avg_wt'])})."]
+    overall = rec["overall"]
+    inter = rec["interactive"]
+    batch = rec["batch"]
+    bw, bt, br, ww = rec["best_wt"], rec["best_tat"], rec["best_rt"], rec["worst_wt"]
+    return [
+        f"Overall Best Algorithm: {overall['name']} ({overall['mode']}, score {_fmt(overall['score'])}/100) — {rec['reason']}",
+        f"Best for Low Latency / Interactive: {inter['name']} (Avg RT {_fmt(inter['avg_rt'])}, Avg WT {_fmt(inter['avg_wt'])}).",
+        f"Best for Batch / Throughput: {batch['name']} (Avg TAT {_fmt(batch['avg_tat'])}, CPU {_fmt(batch['util'])}%).",
+        f"Metric leaders — Best Avg WT: {bw['name']} ({_fmt(bw['avg_wt'])}), Best Avg TAT: {bt['name']} ({_fmt(bt['avg_tat'])}), "
+        f"Best Avg RT: {br['name']} ({_fmt(br['avg_rt'])}), Highest Avg WT: {ww['name']} ({_fmt(ww['avg_wt'])}).",
+    ]

@@ -14,14 +14,13 @@ from openpyxl.utils import get_column_letter
 from scheduler_engine import (ALGO_BY_KEY, ProcessInput, ScheduleOutput, _fmt, algo_color,
                               comparison_rows, comparison_text, process_colors, text_color_for)
 
-HEADERS = ["PID", "Arrival Time", "Burst Time", "Priority", "Queue", "Deadline"]
+HEADERS = ["PID", "Arrival Time", "Burst Time", "Priority", "Queue"]
 _ALIASES = {
     "pid": "pid", "process": "pid", "process id": "pid", "id": "pid", "name": "pid", "process name": "pid",
     "at": "at", "arrival": "at", "arrival time": "at", "arrival_time": "at",
     "bt": "bt", "burst": "bt", "burst time": "bt", "burst_time": "bt", "cpu burst": "bt",
     "priority": "priority", "prio": "priority",
     "queue": "queue", "queue level": "queue", "queue_level": "queue",
-    "deadline": "deadline", "due": "deadline",
 }
 
 
@@ -64,9 +63,7 @@ def _rows_to_processes(rows: List[list]) -> List[ProcessInput]:
             raise ValueError(f"Row {r}: burst time must be greater than 0.")
         pr = _num(get("priority"), r, "Priority", True, True, 0)
         q = _num(get("queue"), r, "Queue", True, True, 0)
-        dl = get("deadline")
-        dl = None if dl is None or str(dl).strip() == "" else _num(dl, r, "Deadline")
-        procs.append(ProcessInput(pid, at, bt, pr, q, dl))
+        procs.append(ProcessInput(pid, at, bt, pr, q))
     if not procs:
         raise ValueError("No process rows found in the file.")
     return procs
@@ -77,31 +74,37 @@ def import_processes(path: str) -> List[ProcessInput]:
     if ext == ".csv":
         with open(path, newline="", encoding="utf-8-sig") as f:
             rows = [list(r) for r in csv.reader(f)]
-    else:
+    elif ext in (".xlsx", ".xlsm"):
         wb = load_workbook(path, data_only=True, read_only=True)
-        rows = [list(r) for r in wb.worksheets[0].iter_rows(values_only=True)]
+        try:
+            if not wb.worksheets:
+                raise ValueError("The workbook contains no worksheets.")
+            rows = [list(r) for r in wb.worksheets[0].iter_rows(values_only=True)]
+        finally:
+            wb.close()
+    else:
+        raise ValueError(f"Unsupported file format '{ext or '(none)'}'. Use .xlsx, .xlsm, or .csv.")
     return _rows_to_processes(rows)
 
 
 def write_template(path: str, procs: Optional[List[ProcessInput]] = None):
-    procs = procs or [ProcessInput("P1", 0, 5, 2, 0, 12), ProcessInput("P2", 1, 3, 1, 0, 6),
-                      ProcessInput("P3", 2, 8, 4, 1, 30), ProcessInput("P4", 3, 6, 3, 1, 20),
-                      ProcessInput("P5", 4, 2, 5, 2, 9)]
+    procs = procs or [ProcessInput("P1", 0, 5, 2, 0), ProcessInput("P2", 1, 3, 1, 0),
+                      ProcessInput("P3", 2, 8, 4, 1), ProcessInput("P4", 3, 6, 3, 1),
+                      ProcessInput("P5", 4, 2, 5, 2)]
     wb = Workbook()
     ws = wb.active
     ws.title = "Processes"
     _header(ws, 1, HEADERS, "2563EB")
     for p in procs:
-        ws.append([p.pid, p.at, p.bt, p.priority, p.queue_level, p.deadline])
-    for i in range(1, 7):
+        ws.append([p.pid, p.at, p.bt, p.priority, p.queue_level])
+    for i in range(1, 6):
         ws.column_dimensions[get_column_letter(i)].width = 16
     info = wb.create_sheet("Instructions")
     for line in ["How to fill the sheet",
                  "PID: process name (optional, auto-generated if blank)",
                  "Arrival Time and Burst Time are required (Burst > 0)",
-                 "Priority: integer (used by Priority / Lottery / Stride / MLQ)",
-                 "Queue: 0, 1, 2 ... (used by Multilevel Queue, 0 = highest queue)",
-                 "Deadline: optional absolute time (used by EDF)"]:
+                 "Priority: integer (used by Priority / MLQ)",
+                 "Queue: 0, 1, 2 ... (used by Multilevel Queue, 0 = highest queue)"]:
         info.append([line])
     info.column_dimensions["A"].width = 80
     info["A1"].font = Font(bold=True, size=13)
@@ -183,7 +186,8 @@ def export_csv(path: str, out: ScheduleOutput):
             w.writerow([r.pid, r.at, r.bt, r.priority, r.ct, r.tat, r.wt, r.rt, r.preemptions])
         w.writerow([])
         w.writerow(["Avg WT", out.avg_wt, "Avg TAT", out.avg_tat, "Avg RT", out.avg_rt,
-                    "CPU %", out.cpu_utilization, "Throughput", out.throughput])
+                    "CPU %", out.cpu_utilization, "Throughput", out.throughput,
+                    "Context Switches", out.cs_count, "CS Overhead", out.cs_overhead])
         w.writerow([])
         w.writerow(["Gantt start", "Gantt end", "Running"])
         for g in out.gantt:
@@ -229,16 +233,15 @@ def export_excel(path: str, out: ScheduleOutput, procs: List[ProcessInput], colo
     wi = wb.create_sheet("Input")
     _header(wi, 1, HEADERS, accent)
     for p in procs:
-        wi.append([p.pid, p.at, p.bt, p.priority, p.queue_level, p.deadline])
+        wi.append([p.pid, p.at, p.bt, p.priority, p.queue_level])
     _autowidth(wi)
 
     # ---- Results
     wr = wb.create_sheet("Results")
     _header(wr, 1, ["PID", "Arrival", "Burst", "Priority", "Completion", "Turnaround", "Waiting", "Response",
-                    "First Start", "Preemptions", "Deadline", "Deadline Met"], accent)
+                    "First Start", "Preemptions"], accent)
     for x in out.results:
-        wr.append([x.pid, x.at, x.bt, x.priority, x.ct, x.tat, x.wt, x.rt, x.first_start, x.preemptions,
-                   x.deadline, "" if x.deadline_met is None else ("Yes" if x.deadline_met else "No")])
+        wr.append([x.pid, x.at, x.bt, x.priority, x.ct, x.tat, x.wt, x.rt, x.first_start, x.preemptions])
         wr.cell(row=wr.max_row, column=1).fill = PatternFill("solid", fgColor=colors[x.pid].lstrip("#"))
         wr.cell(row=wr.max_row, column=1).font = Font(bold=True, color=_fc(colors[x.pid]))
     wr.append([])
@@ -302,11 +305,11 @@ def export_excel(path: str, out: ScheduleOutput, procs: List[ProcessInput], colo
     if all_outputs:
         wc = wb.create_sheet("Comparison")
         rows = comparison_rows(all_outputs)
-        _header(wc, 1, ["Rank", "Algorithm", "Mode", "Avg WT", "Avg TAT", "Avg RT", "CPU %", "Throughput",
-                        "Ctx Switches", "Total Time"], accent)
+        _header(wc, 1, ["Rank", "Algorithm", "Mode", "Score", "Avg WT", "Avg TAT", "Avg RT", "CPU %",
+                        "Throughput", "Ctx Switches", "CS Overhead", "Total Time"], accent)
         for i, x in enumerate(rows, start=1):
-            wc.append([i, x["name"], x["mode"], x["avg_wt"], x["avg_tat"], x["avg_rt"], x["util"],
-                       x["throughput"], x["cs"], x["end"]])
+            wc.append([i, x["name"], x["mode"], x["score"], x["avg_wt"], x["avg_tat"], x["avg_rt"], x["util"],
+                       x["throughput"], x["cs"], x["cs_overhead"], x["end"]])
             wc.cell(row=wc.max_row, column=2).fill = PatternFill("solid", fgColor=algo_color(x["key"]).lstrip("#"))
             wc.cell(row=wc.max_row, column=2).font = Font(bold=True, color=_fc(algo_color(x["key"])))
         wc.append([])
