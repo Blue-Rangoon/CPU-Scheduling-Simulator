@@ -298,7 +298,7 @@ The tests validate scheduler results, random-input invariants, context switches,
 
 ---
 
-## ## Built with ♥ and lots of chai.
+## Built with ♥ and lots of chai.
 
 <div align="center">
 
