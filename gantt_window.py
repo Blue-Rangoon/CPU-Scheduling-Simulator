@@ -16,7 +16,7 @@ THEMES = {
 
 
 class GanttCanvas(QWidget):
-    LEFT, TOP, BAR_H = 20, 34, 64
+    LEFT, TOP, BAR_H = 20, 24, 42
 
     def __init__(self, theme: str = "light"):
         super().__init__()
@@ -26,7 +26,7 @@ class GanttCanvas(QWidget):
         self.reveal: Optional[float] = None     # None = show everything
         self.title = ""
         self.unit_px = 34
-        self.setMinimumHeight(self.TOP + self.BAR_H + 70)
+        self.setMinimumHeight(self.TOP + self.BAR_H + 46)
 
     def set_data(self, segments, colors, title="", reveal=None):
         self.segments, self.colors, self.title, self.reveal = segments, colors, title, reveal
@@ -57,7 +57,7 @@ class GanttCanvas(QWidget):
         small = QFont("Segoe UI", 8)
         p.setFont(QFont("Segoe UI", 10, QFont.Weight.DemiBold))
         p.setPen(QColor(th["text"]))
-        p.drawText(self.LEFT, 22, self.title)
+        p.drawText(self.LEFT, 17, self.title)
         y = self.TOP
         last_label_x = -100
         end_all = max(s.end for s in self.segments)
@@ -100,22 +100,22 @@ class GanttCanvas(QWidget):
                 lab = _fmt(tv)
                 w = QFontMetrics(small).horizontalAdvance(lab)
                 if xx - last_label_x > w + 6:
-                    p.drawText(QRectF(xx - 20, y + self.BAR_H + 6, 40, 16), Qt.AlignmentFlag.AlignCenter, lab)
+                    p.drawText(QRectF(xx - 20, y + self.BAR_H + 5, 40, 14), Qt.AlignmentFlag.AlignCenter, lab)
                     last_label_x = xx
             if visible_end >= s.end and s.end >= end_all - 1e-9:
                 lab = _fmt(s.end)
-                p.drawText(QRectF(x1 - 20, y + self.BAR_H + 6, 40, 16), Qt.AlignmentFlag.AlignCenter, lab)
+                p.drawText(QRectF(x1 - 20, y + self.BAR_H + 5, 40, 14), Qt.AlignmentFlag.AlignCenter, lab)
         if self.reveal is not None:
             xm = self.LEFT + min(self.reveal, end_all) * self.unit_px
             p.setPen(QPen(QColor(th["marker"]), 2))
-            p.drawLine(int(xm), y - 8, int(xm), y + self.BAR_H + 8)
+            p.drawLine(int(xm), y - 6, int(xm), y + self.BAR_H + 6)
             p.setFont(small)
-            p.drawText(QRectF(xm - 25, y - 24, 50, 14), Qt.AlignmentFlag.AlignCenter, f"t={_fmt(min(self.reveal, end_all))}")
+            p.drawText(QRectF(xm - 25, y - 20, 50, 14), Qt.AlignmentFlag.AlignCenter, f"t={_fmt(min(self.reveal, end_all))}")
         # axis line
         p.setPen(QPen(QColor(th["axis"]), 1))
         p.drawLine(self.LEFT, y + self.BAR_H + 2, int(self.LEFT + end_all * self.unit_px), y + self.BAR_H + 2)
         # legend
-        lx, ly = self.LEFT, y + self.BAR_H + 40
+        lx, ly = self.LEFT, y + self.BAR_H + 24
         p.setFont(small)
         for pid, c in self.colors.items():
             p.setPen(Qt.PenStyle.NoPen)
@@ -144,7 +144,8 @@ class GanttChartWidget(QScrollArea):
         self.setWidget(self.canvas)
         self.setWidgetResizable(True)
         self.setFrameShape(QScrollArea.Shape.NoFrame)
-        self.setMinimumHeight(self.canvas.minimumHeight() + 18)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setMinimumHeight(self.canvas.minimumHeight() + 14)
 
     def show_output(self, out: Optional[ScheduleOutput], colors: Dict[str, str], reveal: Optional[float] = None):
         if out is None:

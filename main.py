@@ -1,4 +1,5 @@
 """CPU Scheduling Simulator - main window (PyQt6)."""
+import os
 import random
 import sys
 from typing import Dict, List, Optional
@@ -13,12 +14,20 @@ from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDouble
 import data_io
 from gantt_window import GanttChartWidget, GanttPopup
 from scheduler_engine import (ALGO_BY_KEY, ALGOS, ProcessInput, SchedOptions, ScheduleOutput, _fmt, algo_color,
-                              comparison_rows, comparison_text, process_colors, run_algorithm, run_all,
-                              text_color_for)
+                              best_algorithm_analysis, comparison_rows, comparison_text, is_preemptive_mode,
+                              process_colors, run_algorithm, run_all, text_color_for)
 
-PROC_HEADERS = ["PID", "Arrival", "Burst", "Priority", "Queue", "Deadline"]
-SAMPLE = [("P1", 0, 5, 2, 0, 12), ("P2", 1, 3, 1, 0, 6), ("P3", 2, 8, 4, 1, 30),
-          ("P4", 3, 6, 3, 1, 20), ("P5", 4, 2, 5, 2, 9)]
+PROC_HEADERS = ["PID", "Arrival", "Burst", "Priority", "Queue"]
+SAMPLE = [("P1", 0, 5, 2, 0), ("P2", 1, 3, 1, 0), ("P3", 2, 8, 4, 1),
+          ("P4", 3, 6, 3, 1), ("P5", 4, 2, 5, 2)]
+MODE_PAIRS = {
+    "SJF": "SRTF",
+    "SRTF": "SJF",
+    "LJF": "LRTF",
+    "LRTF": "LJF",
+    "PRIO_NP": "PRIO_P",
+    "PRIO_P": "PRIO_NP",
+}
 
 
 # --------------------------------------------------------------------------- #
@@ -65,12 +74,14 @@ def build_stylesheet(theme: str) -> str:
     QTableWidget {{ background: {c['card']}; alternate-background-color: {c['alt']}; border: 1px solid {c['border']};
         border-radius: 8px; gridline-color: {c['border']}; selection-background-color: {c['primary']};
         selection-color: white; }}
+    QTableWidget::item {{ padding: 4px 6px; }}
     QHeaderView::section {{ background: {c['head']}; border: none; padding: 6px; font-weight: 700; }}
     QTabWidget::pane {{ border: none; }}
     QTabBar::tab {{ background: transparent; padding: 9px 18px; margin-right: 4px; font-weight: 600;
         color: {c['muted']}; border-bottom: 3px solid transparent; }}
     QTabBar::tab:selected {{ color: {c['primary']}; border-bottom: 3px solid {c['primary']}; }}
-    QTextBrowser {{ background: {c['card']}; border: 1px solid {c['border']}; border-radius: 10px; padding: 12px; }}
+    QTextBrowser {{ background: {c['card']}; border: 1px solid {c['border']}; border-radius: 10px;
+        padding: 12px 14px 16px 14px; }}
     QSplitter::handle {{ background: transparent; }}
     QScrollBar:vertical {{ width: 10px; background: transparent; }}
     QScrollBar::handle:vertical {{ background: {c['hover']}; border-radius: 5px; min-height: 30px; }}
@@ -151,11 +162,11 @@ class BarChart(QWidget):
         self.items: List[tuple] = []     # (label, value, colour)
         self.lower_better = True
         self.theme = "light"
-        self.setMinimumHeight(200)
+        self.setMinimumHeight(140)
 
     def set_data(self, items, lower_better=True):
         self.items, self.lower_better = items, lower_better
-        self.setMinimumHeight(max(200, 30 * len(items) + 20))
+        self.setMinimumHeight(max(140, 24 * len(items) + 12))
         self.update()
 
     def paintEvent(self, _):
@@ -167,17 +178,17 @@ class BarChart(QWidget):
         vals = [v for _, v, _ in self.items]
         best = min(vals) if self.lower_better else max(vals)
         top = max(vals) or 1
-        left, right, row_h = 270, 80, 28
+        left, right, row_h = 270, 80, 22
         w = max(self.width() - left - right, 50)
         p.setFont(QFont("Segoe UI", 9))
         for i, (label, val, col) in enumerate(self.items):
-            y = 10 + i * (row_h + 2)
+            y = 6 + i * (row_h + 2)
             p.setPen(txt)
             p.drawText(QRectF(0, y, left - 10, row_h), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, label)
             bw = max(3.0, w * val / top)
             p.setPen(QPen(QColor("#FACC15"), 3) if abs(val - best) < 1e-9 else Qt.PenStyle.NoPen)
             p.setBrush(QBrush(QColor(col)))
-            p.drawRoundedRect(QRectF(left, y + 3, bw, row_h - 6), 5, 5)
+            p.drawRoundedRect(QRectF(left, y + 2, bw, row_h - 4), 5, 5)
             p.setPen(txt)
             p.drawText(QRectF(left + bw + 8, y, 70, row_h), Qt.AlignmentFlag.AlignVCenter,
                        _fmt(val) + ("  ★" if abs(val - best) < 1e-9 else ""))
@@ -190,12 +201,19 @@ class CPUSchedulerApp(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("CPU Scheduling Simulator")
-        self.resize(1480, 900)
+        screen = QApplication.primaryScreen()
+        if screen is not None:
+            av = screen.availableGeometry()
+            self.resize(min(1480, max(900, av.width() - 40)), min(900, max(620, av.height() - 40)))
+        else:
+            self.resize(1480, 900)
         self.theme = "light"
         self.out: Optional[ScheduleOutput] = None
         self.procs: List[ProcessInput] = []
         self.colors: Dict[str, str] = {}
         self.all_outputs: Optional[Dict[str, ScheduleOutput]] = None
+        self._cmp_rows: Optional[List[dict]] = None
+        self._best_accent: Optional[str] = None
         self.step_idx = -1
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
@@ -208,13 +226,14 @@ class CPUSchedulerApp(QMainWindow):
         rl.setSpacing(0)
         rl.addWidget(self._build_header())
         split = QSplitter(Qt.Orientation.Horizontal)
+        split.setChildrenCollapsible(False)
         split.addWidget(self._build_left())
         split.addWidget(self._build_right())
         split.setStretchFactor(1, 1)
         split.setSizes([430, 1050])
         body = QWidget()
         bl = QHBoxLayout(body)
-        bl.setContentsMargins(14, 12, 14, 12)
+        bl.setContentsMargins(14, 12, 14, 14)
         bl.addWidget(split)
         rl.addWidget(body, 1)
 
@@ -232,7 +251,7 @@ class CPUSchedulerApp(QMainWindow):
         col = QVBoxLayout()
         t = QLabel("CPU Scheduling Simulator")
         t.setObjectName("title")
-        s = QLabel("15 algorithms · Gantt charts · step-by-step iterations · summaries · Excel import & export")
+        s = QLabel("11 algorithms · Gantt charts · step-by-step iterations · summaries · Excel import & export")
         s.setObjectName("subtitle")
         col.addWidget(t)
         col.addWidget(s)
@@ -247,16 +266,24 @@ class CPUSchedulerApp(QMainWindow):
         panel = QWidget()
         panel.setObjectName("panel")
         lay = QVBoxLayout(panel)
-        lay.setContentsMargins(0, 0, 8, 0)
+        lay.setContentsMargins(0, 0, 8, 12)
         lay.setSpacing(12)
 
         # --- algorithm card
         c1, l1 = card("1 · Algorithm & settings")
+        self.mode_combo = QComboBox()
+        self.mode_combo.addItem("All / Auto", "all")
+        self.mode_combo.addItem("Non-preemptive", "non_preemptive")
+        self.mode_combo.addItem("Preemptive", "preemptive")
+        self.mode_combo.setToolTip(
+            "Filter algorithms by mode or auto-switch paired variants (SJF/SRTF, LJF/LRTF, Priority).")
+        self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
+        l1.addWidget(field("Scheduling mode", self.mode_combo))
+
         self.algo_combo = QComboBox()
-        for a in ALGOS:
-            self.algo_combo.addItem(a.name, a.key)
         self.algo_combo.currentIndexChanged.connect(self._on_algo_changed)
-        l1.addWidget(self.algo_combo)
+        self._populate_algo_combo("all")
+        l1.addWidget(field("Algorithm", self.algo_combo))
         self.algo_info = QLabel()
         self.algo_info.setWordWrap(True)
         l1.addWidget(self.algo_info)
@@ -268,44 +295,48 @@ class CPUSchedulerApp(QMainWindow):
         self.cb_prio.addItem("Higher number = higher priority", True)
         self.sp_aging = spin(0, 1000, 0, 1, 0)
         self.sp_aging.setSpecialValueText("Off")
-        self.sp_seed = QSpinBox()
-        self.sp_seed.setRange(0, 999999)
-        self.sp_seed.setValue(1)
         self.opt_widgets = {
             "quantum": field("Time quantum", self.sp_quantum),
             "prio": field("Priority convention", self.cb_prio),
             "aging": field("Aging (priority improves every N units)", self.sp_aging),
-            "seed": field("Random seed (lottery)", self.sp_seed),
         }
         self.mlq_box = QWidget()
         ml = QVBoxLayout(self.mlq_box)
         ml.setContentsMargins(0, 0, 0, 0)
         ml.setSpacing(4)
-        cap = QLabel("Queue configuration (process 'Queue' column decides its queue)")
+        cap = QLabel("Queue configuration (process 'Queue' column assigns Q0–Q2):")
         cap.setObjectName("muted")
         ml.addWidget(cap)
         self.mlq_rows = []
-        defaults = [("RR", 2.0), ("SJF", 0.0), ("FCFS", 0.0)]
+        defaults = [("RR", 2.0), ("SJF", 2.0), ("FCFS", 2.0)]
+        q_labels = ("Q0 (highest)", "Q1 (medium)", "Q2 (lowest)")
         for i, (a, q) in enumerate(defaults):
             row = QHBoxLayout()
-            lb = QLabel(f"Q{i}" + (" (highest)" if i == 0 else ""))
-            lb.setMinimumWidth(80)
+            lb = QLabel(q_labels[i] if i < len(q_labels) else f"Q{i}")
+            lb.setMinimumWidth(85)
             cb = QComboBox()
             for name, k in (("FCFS", "FCFS"), ("Round Robin", "RR"), ("SJF", "SJF"), ("Priority", "PRIORITY")):
                 cb.addItem(name, k)
             cb.setCurrentIndex(cb.findData(a))
-            sq = spin(0.5, 1000, q if q else 2, 0.5, 1, " q")
+            sq = spin(0.5, 1000, q if q else 2.0, 0.5, 1, " q")
+            sq.setToolTip(f"Time quantum for Q{i} when Round Robin is selected")
+            cb.currentIndexChanged.connect(lambda _idx, c=cb, s=sq: self._sync_mlq_row(c, s))
+            self._sync_mlq_row(cb, sq)
             row.addWidget(lb)
             row.addWidget(cb, 1)
             row.addWidget(sq)
             ml.addLayout(row)
             self.mlq_rows.append((cb, sq))
-        self.mlfq_edit = QLineEdit("2, 4")
+        preempt_note = QLabel(
+            "Preemption: Q0 (highest) → Q1 → Q2. Any arrival or ready process in a higher-priority "
+            "queue (e.g., Q0) immediately preempts lower queues.")
+        preempt_note.setObjectName("muted")
+        preempt_note.setWordWrap(True)
+        ml.addWidget(preempt_note)
         self.opt_widgets["mlq"] = self.mlq_box
-        self.opt_widgets["mlfq"] = field("Quanta of Q0, Q1 … (last queue is FCFS)", self.mlfq_edit)
         for w in self.opt_widgets.values():
             l1.addWidget(w)
-        l1.addWidget(field("Context switch time", self.sp_cs))
+        l1.addWidget(field("Context switch overhead (time)", self.sp_cs))
         lay.addWidget(c1)
 
         # --- process card
@@ -320,10 +351,8 @@ class CPUSchedulerApp(QMainWindow):
         self.in_pr.setRange(-1000, 1000)
         self.in_q = QSpinBox()
         self.in_q.setRange(0, 9)
-        self.in_dl = QLineEdit()
-        self.in_dl.setPlaceholderText("optional")
         for i, (lb, w) in enumerate([("PID", self.in_pid), ("Arrival", self.in_at), ("Burst", self.in_bt),
-                                     ("Priority", self.in_pr), ("Queue", self.in_q), ("Deadline", self.in_dl)]):
+                                     ("Priority", self.in_pr), ("Queue", self.in_q)]):
             g.addWidget(field(lb, w), i // 3, i % 3)
         l2.addLayout(g)
         add = QPushButton("＋  Add process")
@@ -349,7 +378,10 @@ class CPUSchedulerApp(QMainWindow):
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.verticalHeader().setVisible(False)
-        self.table.setMinimumHeight(220)
+        self.table.verticalHeader().setMinimumSectionSize(30)
+        self.table.verticalHeader().setDefaultSectionSize(30)
+        self.table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.table.setMinimumHeight(230)
         self.table.itemChanged.connect(self._invalidate)
         l2.addWidget(self.table)
         hint = QLabel("Tip: double-click any cell to edit it directly.")
@@ -375,6 +407,8 @@ class CPUSchedulerApp(QMainWindow):
 
         sc = QScrollArea()
         sc.setWidgetResizable(True)
+        sc.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        sc.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         sc.setWidget(panel)
         sc.setMinimumWidth(400)
         return sc
@@ -382,7 +416,7 @@ class CPUSchedulerApp(QMainWindow):
     def _build_right(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(8, 0, 0, 0)
+        lay.setContentsMargins(8, 0, 4, 8)
         lay.setSpacing(8)
 
         bar = QHBoxLayout()
@@ -400,26 +434,32 @@ class CPUSchedulerApp(QMainWindow):
         lay.addLayout(bar)
 
         self.tabs = QTabWidget()
+        self.tabs.currentChanged.connect(self._on_tab_changed)
         lay.addWidget(self.tabs, 1)
 
         # ---- Overview tab
         ov = QWidget()
         ol = QVBoxLayout(ov)
-        ol.setContentsMargins(0, 8, 0, 0)
-        ol.setSpacing(10)
+        ol.setContentsMargins(0, 8, 0, 6)
+        ol.setSpacing(8)
         self.opt_label = QLabel("")
         self.opt_label.setObjectName("muted")
         ol.addWidget(self.opt_label)
         mg = QGridLayout()
-        names = ["Avg Waiting", "Avg Turnaround", "Avg Response", "CPU Utilization", "Throughput", "Context Switches"]
+        names = ["Avg Waiting", "Avg Turnaround", "Avg Response", "CPU Utilization", "Throughput",
+                 "Context Switches", "CS Overhead"]
         self.metric_cards = [MetricCard(n) for n in names]
         for i, m in enumerate(self.metric_cards):
             mg.addWidget(m, 0, i)
         ol.addLayout(mg)
+        ov_split = QSplitter(Qt.Orientation.Vertical)
+        ov_split.setChildrenCollapsible(False)
+        ov_split.setHandleWidth(6)
         gc, gl = card("Gantt chart")
+        gl.setContentsMargins(12, 8, 12, 8)
         self.gantt = GanttChartWidget(self.theme)
         gl.addWidget(self.gantt)
-        ol.addWidget(gc)
+        ov_split.addWidget(gc)
         self.res_table = QTableWidget(0, 9)
         self.res_table.setHorizontalHeaderLabels(["PID", "Arrival", "Burst", "Priority", "Completion",
                                                   "Turnaround", "Waiting", "Response", "Preempted"])
@@ -427,14 +467,21 @@ class CPUSchedulerApp(QMainWindow):
         self.res_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.res_table.setAlternatingRowColors(True)
         self.res_table.verticalHeader().setVisible(False)
-        ol.addWidget(self.res_table, 1)
+        self.res_table.verticalHeader().setMinimumSectionSize(30)
+        self.res_table.verticalHeader().setDefaultSectionSize(30)
+        self.res_table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.res_table.setMinimumHeight(200)
+        ov_split.addWidget(self.res_table)
+        ov_split.setStretchFactor(0, 0)
+        ov_split.setStretchFactor(1, 1)
+        ol.addWidget(ov_split, 1)
         self.tabs.addTab(ov, "📈 Overview")
 
         # ---- Steps tab
         st = QWidget()
         sl = QVBoxLayout(st)
         sl.setContentsMargins(0, 8, 0, 0)
-        sl.setSpacing(8)
+        sl.setSpacing(6)
         ctl = QHBoxLayout()
         self.btn_first = QPushButton("⏮ Start")
         self.btn_prev = QPushButton("◀ Prev")
@@ -461,15 +508,35 @@ class CPUSchedulerApp(QMainWindow):
         ctl.addStretch()
         ctl.addWidget(self.step_label)
         sl.addLayout(ctl)
+
+        step_split = QSplitter(Qt.Orientation.Vertical)
+        step_split.setChildrenCollapsible(False)
+        step_split.setHandleWidth(6)
+
+        step_top = QWidget()
+        stl = QVBoxLayout(step_top)
+        stl.setContentsMargins(0, 0, 0, 0)
+        stl.setSpacing(6)
         sg, sgl = card()
+        sgl.setContentsMargins(10, 6, 10, 6)
         self.step_gantt = GanttChartWidget(self.theme)
         sgl.addWidget(self.step_gantt)
-        sl.addWidget(sg)
+        stl.addWidget(sg)
         self.detail = QLabel("Run an algorithm, then step through every decision here.")
         self.detail.setObjectName("detail")
         self.detail.setWordWrap(True)
         self.detail.setTextFormat(Qt.TextFormat.RichText)
-        sl.addWidget(self.detail)
+        stl.addWidget(self.detail)
+
+        step_top_scroll = QScrollArea()
+        step_top_scroll.setWidgetResizable(True)
+        step_top_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        step_top_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        step_top_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        step_top_scroll.setWidget(step_top)
+        step_top_scroll.setMinimumHeight(130)
+        step_split.addWidget(step_top_scroll)
+
         self.step_table = QTableWidget(0, 9)
         self.step_table.setHorizontalHeaderLabels(["#", "From", "To", "Running", "Ready queue",
                                                    "Remaining (before)", "Events", "Why this decision", "Outcome"])
@@ -482,52 +549,149 @@ class CPUSchedulerApp(QMainWindow):
         self.step_table.setAlternatingRowColors(True)
         self.step_table.setWordWrap(True)
         self.step_table.verticalHeader().setVisible(False)
+        self.step_table.setMinimumHeight(200)
         self.step_table.cellClicked.connect(lambda r, _c: self.goto_step(r))
-        sl.addWidget(self.step_table, 1)
+        step_split.addWidget(self.step_table)
+
+        step_split.setStretchFactor(0, 1)
+        step_split.setStretchFactor(1, 2)
+        step_split.setSizes([235, 320])
+        step_split.splitterMoved.connect(lambda *_: QTimer.singleShot(0, self.step_table.resizeRowsToContents))
+        sl.addWidget(step_split, 1)
         self.tabs.addTab(st, "🔍 Step-by-step")
 
         # ---- Summary tab
         self.summary = QTextBrowser()
+        self.summary.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.summary.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.tabs.addTab(self.summary, "📝 Summary")
 
         # ---- Comparison tab
         cp = QWidget()
         cl = QVBoxLayout(cp)
-        cl.setContentsMargins(0, 8, 0, 0)
+        cl.setContentsMargins(0, 8, 0, 6)
+        cl.setSpacing(8)
         top = QHBoxLayout()
         top.addWidget(QLabel("Chart metric:"))
         self.cmp_metric = QComboBox()
         for name, key, lower in (("Average waiting time", "avg_wt", True), ("Average turnaround time", "avg_tat", True),
                                  ("Average response time", "avg_rt", True), ("CPU utilization %", "util", False),
-                                 ("Throughput", "throughput", False), ("Context switches", "cs", True)):
+                                 ("Throughput", "throughput", False), ("Context switches", "cs", True),
+                                 ("Context switch overhead", "cs_overhead", True),
+                                 ("Composite score", "score", False)):
             self.cmp_metric.addItem(name, (key, lower))
         self.cmp_metric.currentIndexChanged.connect(self._draw_compare_chart)
         top.addWidget(self.cmp_metric)
+        top.addSpacing(12)
+        top.addWidget(QLabel("Mode filter:"))
+        self.cmp_mode_filter = QComboBox()
+        self.cmp_mode_filter.addItem("All Modes", "all")
+        self.cmp_mode_filter.addItem("Preemptive", "preemptive")
+        self.cmp_mode_filter.addItem("Non-preemptive", "non_preemptive")
+        self.cmp_mode_filter.currentIndexChanged.connect(self._refresh_comparison_view)
+        top.addWidget(self.cmp_mode_filter)
         top.addStretch()
         cl.addLayout(top)
+
+        self.best_card = QFrame()
+        self.best_card.setObjectName("bestCard")
+        bl = QVBoxLayout(self.best_card)
+        bl.setContentsMargins(14, 10, 14, 10)
+        bl.setSpacing(4)
+        best_hdr = QHBoxLayout()
+        self.best_badge = QLabel("🏆 RECOMMENDED BEST ALGORITHM")
+        self.best_badge.setStyleSheet("font-size: 11px; font-weight: 700; letter-spacing: 0.5px;")
+        self.best_score_lbl = QLabel("")
+        self.best_score_lbl.setStyleSheet("font-size: 12px; font-weight: 700;")
+        best_hdr.addWidget(self.best_badge)
+        best_hdr.addStretch()
+        best_hdr.addWidget(self.best_score_lbl)
+        bl.addLayout(best_hdr)
+
+        best_row = QHBoxLayout()
+        self.best_title = QLabel("Press “Compare all algorithms” to identify the best algorithm for your processes.")
+        self.best_title.setStyleSheet("font-size: 15px; font-weight: 700;")
+        self.best_mode_pill = QLabel("")
+        self.best_mode_pill.setVisible(False)
+        best_row.addWidget(self.best_title)
+        best_row.addWidget(self.best_mode_pill)
+        best_row.addStretch()
+        bl.addLayout(best_row)
+
+        self.best_stats = QLabel("")
+        self.best_stats.setWordWrap(True)
+        self.best_stats.setTextFormat(Qt.TextFormat.RichText)
+        self.best_stats.setVisible(False)
+        bl.addWidget(self.best_stats)
+
+        self.best_reason = QLabel("")
+        self.best_reason.setWordWrap(True)
+        self.best_reason.setVisible(False)
+        bl.addWidget(self.best_reason)
+
+        self.best_workloads = QLabel("")
+        self.best_workloads.setWordWrap(True)
+        self.best_workloads.setTextFormat(Qt.TextFormat.RichText)
+        self.best_workloads.setVisible(False)
+        bl.addWidget(self.best_workloads)
+
+        cmp_split = QSplitter(Qt.Orientation.Vertical)
+        cmp_split.setChildrenCollapsible(False)
+        cmp_split.setHandleWidth(6)
+
+        chart_pane = QWidget()
+        cpl = QVBoxLayout(chart_pane)
+        cpl.setContentsMargins(0, 0, 4, 4)
+        cpl.setSpacing(8)
+        cpl.addWidget(self.best_card)
         self.bars = BarChart()
-        bs = QScrollArea()
-        bs.setWidgetResizable(True)
-        bs.setWidget(self.bars)
-        bs.setMinimumHeight(260)
-        cl.addWidget(bs)
+        cpl.addWidget(self.bars)
         self.cmp_text = QLabel("Press “Compare all algorithms” to see which one performs best on your processes.")
         self.cmp_text.setObjectName("detail")
         self.cmp_text.setWordWrap(True)
-        cl.addWidget(self.cmp_text)
-        self.cmp_table = QTableWidget(0, 9)
-        self.cmp_table.setHorizontalHeaderLabels(["Rank", "Algorithm", "Mode", "Avg WT", "Avg TAT", "Avg RT",
-                                                  "CPU %", "Ctx switches", "Total time"])
-        self.cmp_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        self.cmp_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        cpl.addWidget(self.cmp_text)
+        cpl.addStretch()
+
+        cmp_top_scroll = QScrollArea()
+        cmp_top_scroll.setWidgetResizable(True)
+        cmp_top_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        cmp_top_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        cmp_top_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        cmp_top_scroll.setWidget(chart_pane)
+        cmp_top_scroll.setMinimumHeight(140)
+        cmp_split.addWidget(cmp_top_scroll)
+
+        self.cmp_table = QTableWidget(0, 11)
+        self.cmp_table.setHorizontalHeaderLabels(["Rank", "Algorithm", "Mode", "Score", "Avg WT", "Avg TAT", "Avg RT",
+                                                  "CPU %", "Ctx switches", "CS Overhead", "Total time"])
+        ch = self.cmp_table.horizontalHeader()
+        ch.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        ch.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
+        self.cmp_table.setColumnWidth(1, 265)
         self.cmp_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.cmp_table.setAlternatingRowColors(True)
         self.cmp_table.verticalHeader().setVisible(False)
-        cl.addWidget(self.cmp_table, 1)
+        self.cmp_table.verticalHeader().setMinimumSectionSize(34)
+        self.cmp_table.verticalHeader().setDefaultSectionSize(34)
+        self.cmp_table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.cmp_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.cmp_table.setMinimumHeight(220)
+        cmp_split.addWidget(self.cmp_table)
+
+        cmp_split.setStretchFactor(0, 1)
+        cmp_split.setStretchFactor(1, 2)
+        cmp_split.setSizes([240, 380])
+        cl.addWidget(cmp_split, 1)
         self.tabs.addTab(cp, "🏆 Comparison")
         return w
 
     # ------------------------------------------------------------- themes
+    def _on_tab_changed(self, idx: int):
+        if idx == 1:
+            QTimer.singleShot(0, self.step_table.resizeRowsToContents)
+        elif idx == 3:
+            QTimer.singleShot(0, self.cmp_table.resizeRowsToContents)
+
     def toggle_theme(self):
         self.theme = "dark" if self.theme == "light" else "light"
         self._apply_theme()
@@ -539,22 +703,71 @@ class CPUSchedulerApp(QMainWindow):
         self.step_gantt.set_theme(self.theme)
         self.bars.theme = self.theme
         self.bars.update()
+        self._style_best_card()
+
+    def _style_best_card(self):
+        d = self.theme == "dark"
+        accent = self._best_accent or ("#3B82F6" if d else "#2563EB")
+        bg = "#172554" if (d and self._best_accent) else ("#1E293B" if d else ("#EFF6FF" if self._best_accent else "#FFFFFF"))
+        border = accent if self._best_accent else ("#334155" if d else "#E5E7EB")
+        bw = "2px" if self._best_accent else "1px"
+        self.best_card.setStyleSheet(
+            f"QFrame#bestCard {{ background: {bg}; border: {bw} solid {border}; border-radius: 12px; }}")
+        self.best_badge.setStyleSheet(
+            f"color: {accent}; font-size: 11px; font-weight: 700; letter-spacing: 0.5px;")
 
     # -------------------------------------------------------- algorithm UI
     def _key(self) -> str:
         return self.algo_combo.currentData()
 
+    def _sync_mlq_row(self, cb: QComboBox, sq: QDoubleSpinBox):
+        is_rr = cb.currentData() == "RR"
+        sq.setVisible(is_rr)
+        sq.setEnabled(is_rr)
+
+    def _populate_algo_combo(self, mode_filter: str, preferred_key: Optional[str] = None):
+        if preferred_key and mode_filter != "all":
+            info = ALGO_BY_KEY.get(preferred_key)
+            if info:
+                is_p = is_preemptive_mode(info.mode) or info.key == "MLQ"
+                if (mode_filter == "preemptive" and not is_p) or (mode_filter == "non_preemptive" and is_p):
+                    preferred_key = MODE_PAIRS.get(preferred_key, preferred_key)
+
+        if mode_filter == "preemptive":
+            items = [a for a in ALGOS if is_preemptive_mode(a.mode) or a.key == "MLQ"]
+        elif mode_filter == "non_preemptive":
+            items = [a for a in ALGOS if not is_preemptive_mode(a.mode) and a.key != "MLQ"]
+        else:
+            items = list(ALGOS)
+
+        self.algo_combo.blockSignals(True)
+        self.algo_combo.clear()
+        for a in items:
+            label = a.name if "preemptive" in a.name.lower() else f"{a.name} — {a.mode}"
+            self.algo_combo.addItem(label, a.key)
+        idx = self.algo_combo.findData(preferred_key) if preferred_key else 0
+        self.algo_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self.algo_combo.blockSignals(False)
+
+    def _on_mode_changed(self):
+        cur_key = self._key()
+        mode_filter = self.mode_combo.currentData()
+        self._populate_algo_combo(mode_filter, cur_key)
+        self._on_algo_changed()
+
     def _on_algo_changed(self):
         k = self._key()
+        if not k or k not in ALGO_BY_KEY:
+            return
         a = ALGO_BY_KEY[k]
         col = algo_color(k)
         self.algo_info.setText(
             f"<span style='background:{col}; color:{text_color_for(col)}; padding:2px 8px; border-radius:8px;'>"
             f"<b>{a.mode}</b></span><br>{a.desc}<br><span style='color:gray'>Uses: {a.uses}</span>")
-        show = {"quantum": k in ("RR", "PRIO_RR", "LOTTERY", "STRIDE"),
-                "prio": k in ("PRIO_NP", "PRIO_P", "PRIO_RR", "LOTTERY", "STRIDE", "MLQ"),
+        show = {"quantum": k in ("RR", "PRIO_RR"),
+                "prio": k in ("PRIO_NP", "PRIO_P", "PRIO_RR", "MLQ"),
                 "aging": k in ("PRIO_NP", "PRIO_P", "PRIO_RR"),
-                "seed": k == "LOTTERY", "mlq": k == "MLQ", "mlfq": k == "MLFQ"}
+                "mlq": k == "MLQ"}
         for name, w in self.opt_widgets.items():
             w.setVisible(show[name])
 
@@ -564,20 +777,13 @@ class CPUSchedulerApp(QMainWindow):
         o.cs_time = self.sp_cs.value()
         o.high_is_priority = bool(self.cb_prio.currentData())
         o.aging = self.sp_aging.value()
-        o.seed = self.sp_seed.value()
         o.mlq_levels = [(cb.currentData(), sq.value()) for cb, sq in self.mlq_rows]
-        try:
-            q = [float(x) for x in self.mlfq_edit.text().replace(";", ",").split(",") if x.strip()]
-            if not q or any(v <= 0 for v in q):
-                raise ValueError
-        except ValueError:
-            raise ValueError("MLFQ quanta must be positive numbers separated by commas, e.g. 2, 4, 8")
-        o.mlfq_quanta = q
         return o
 
     # ------------------------------------------------------------ process IO
     def _invalidate(self, *_):
         self.all_outputs = None
+        self._cmp_rows = None
 
     def _set_row(self, r: int, vals):
         for c, v in enumerate(vals):
@@ -591,8 +797,9 @@ class CPUSchedulerApp(QMainWindow):
         for p in procs:
             r = self.table.rowCount()
             self.table.insertRow(r)
-            self._set_row(r, [p.pid, p.at, p.bt, p.priority, p.queue_level, p.deadline])
+            self._set_row(r, [p.pid, p.at, p.bt, p.priority, p.queue_level])
         self.table.blockSignals(False)
+        self.table.resizeRowsToContents()
         self._invalidate()
 
     def add_process(self):
@@ -601,42 +808,47 @@ class CPUSchedulerApp(QMainWindow):
         if pid in existing:
             QMessageBox.warning(self, "Duplicate PID", f"A process named '{pid}' already exists.")
             return
-        dl = self.in_dl.text().strip()
-        try:
-            dl_val = float(dl) if dl else None
-        except ValueError:
-            QMessageBox.warning(self, "Invalid deadline", "Deadline must be a number or empty.")
-            return
         self.table.blockSignals(True)
         r = self.table.rowCount()
         self.table.insertRow(r)
-        self._set_row(r, [pid, self.in_at.value(), self.in_bt.value(), self.in_pr.value(), self.in_q.value(), dl_val])
+        self._set_row(r, [pid, self.in_at.value(), self.in_bt.value(), self.in_pr.value(), self.in_q.value()])
         self.table.blockSignals(False)
+        self.table.resizeRowsToContents()
         self._invalidate()
         self.in_pid.clear()
-        self.in_dl.clear()
         self.statusBar().showMessage(f"Added {pid}.")
 
-    def read_processes(self) -> List[ProcessInput]:
+    def read_processes(self, require_queue: bool = False) -> List[ProcessInput]:
         procs, seen = [], set()
+        max_q = len(self.mlq_rows) - 1
         for r in range(self.table.rowCount()):
             cell = lambda c: (self.table.item(r, c).text().strip() if self.table.item(r, c) else "")
             pid = cell(0) or f"P{r + 1}"
+            at_raw, bt_raw, pr_raw, q_raw = cell(1), cell(2), cell(3), cell(4)
+            if not at_raw or not bt_raw:
+                raise ValueError(f"Row {r + 1} ({pid}): Arrival Time and Burst Time are required.")
+            if require_queue and not q_raw:
+                raise ValueError(
+                    f"Row {r + 1} ({pid}): Queue level (0–{max_q}) is required for Multilevel Queue (MLQ).")
             try:
-                at, bt = float(cell(1)), float(cell(2))
-                pr = int(float(cell(3) or 0))
-                q = int(float(cell(4) or 0))
-                dl = float(cell(5)) if cell(5) else None
+                at, bt = float(at_raw), float(bt_raw)
+                pr = int(float(pr_raw or 0))
+                q = int(float(q_raw or 0))
             except ValueError:
-                raise ValueError(f"Row {r + 1} ({pid}): Arrival, Burst, Priority, Queue and Deadline must be numbers.")
+                raise ValueError(f"Row {r + 1} ({pid}): Arrival, Burst, Priority and Queue must be numbers.")
             if pid in seen:
                 raise ValueError(f"Duplicate PID '{pid}' in row {r + 1}.")
             if at < 0 or bt <= 0:
                 raise ValueError(f"Row {r + 1} ({pid}): arrival must be ≥ 0 and burst must be > 0.")
+            if q < 0:
+                raise ValueError(f"Row {r + 1} ({pid}): Queue level cannot be negative.")
+            if require_queue and q > max_q:
+                raise ValueError(
+                    f"Row {r + 1} ({pid}): Queue level {q} is out of range for MLQ (valid queues: Q0–Q{max_q}).")
             seen.add(pid)
-            procs.append(ProcessInput(pid, at, bt, pr, max(0, q), dl))
+            procs.append(ProcessInput(pid, at, bt, pr, max(0, q)))
         if not procs:
-            raise ValueError("Please add at least one process.")
+            raise ValueError("Please add or import at least one process before running.")
         return procs
 
     def load_sample(self):
@@ -651,8 +863,7 @@ class CPUSchedulerApp(QMainWindow):
         for i in range(n):
             at = random.randint(0, 10)
             bt = random.randint(1, 10)
-            procs.append(ProcessInput(f"P{i + 1}", at, bt, random.randint(1, 5), random.randint(0, 2),
-                                      at + bt + random.randint(2, 12)))
+            procs.append(ProcessInput(f"P{i + 1}", at, bt, random.randint(1, 5), random.randint(0, 2)))
         self._fill_table(procs)
 
     def clear_processes(self):
@@ -671,10 +882,13 @@ class CPUSchedulerApp(QMainWindow):
         try:
             procs = data_io.import_processes(path)
         except Exception as e:
-            QMessageBox.critical(self, "Import failed", str(e))
+            QMessageBox.critical(self, "Import failed", f"Could not import '{os.path.basename(path)}':\n{e}")
+            self.statusBar().showMessage(f"Import failed: {e}")
             return
         self._fill_table(procs)
-        self.statusBar().showMessage(f"Imported {len(procs)} processes from {path}")
+        preview = ", ".join(p.pid for p in procs[:5]) + ("..." if len(procs) > 5 else "")
+        self.statusBar().showMessage(
+            f"Imported {len(procs)} process(es) from '{os.path.basename(path)}' ({preview}).")
 
     def save_template(self):
         path, _ = QFileDialog.getSaveFileName(self, "Save Excel template", "processes_template.xlsx", "Excel (*.xlsx)")
@@ -685,11 +899,15 @@ class CPUSchedulerApp(QMainWindow):
     # ----------------------------------------------------------------- run
     def run_scheduler(self):
         try:
-            procs = self.read_processes()
+            key = self._key()
+            if not key:
+                raise ValueError("Please select a scheduling algorithm.")
+            procs = self.read_processes(require_queue=(key == "MLQ"))
             opts = self.read_options()
-            out = run_algorithm(self._key(), procs, opts)
+            out = run_algorithm(key, procs, opts)
         except Exception as e:
             QMessageBox.warning(self, "Cannot run", str(e))
+            self.statusBar().showMessage(f"Cannot run: {e}")
             return
         self.timer.stop()
         self.btn_play.setText("▶ Play")
@@ -706,7 +924,7 @@ class CPUSchedulerApp(QMainWindow):
         self.chip.setStyleSheet(f"color: {col};")
         self.opt_label.setText(o.options_text)
         vals = [_fmt(o.avg_wt), _fmt(o.avg_tat), _fmt(o.avg_rt), f"{_fmt(o.cpu_utilization)}%",
-                f"{o.throughput:g}", f"{o.cs_count}"]
+                f"{o.throughput:g}", f"{o.cs_count}", _fmt(o.cs_overhead)]
         for m, v in zip(self.metric_cards, vals):
             m.set(v, col)
         self.gantt.show_output(o, self.colors)
@@ -731,6 +949,7 @@ class CPUSchedulerApp(QMainWindow):
             it = ro_item(v if c == 0 else _fmt(v))
             it.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
             t.setItem(r, c, it)
+        t.resizeRowsToContents()
 
         st = self.step_table
         st.setRowCount(0)
@@ -763,7 +982,7 @@ class CPUSchedulerApp(QMainWindow):
                      ("Average turnaround time", o.avg_tat), ("Average response time", o.avg_rt),
                      ("CPU utilization", f"{_fmt(o.cpu_utilization)}%"), ("Throughput", f"{o.throughput:g}")):
             h.append(f"<tr><td><b>{k}</b></td><td>{v if isinstance(v, str) else _fmt(v)}</td></tr>")
-        h.append("</table>")
+        h.append("</table><div style='height:14px'></div>")
         return "".join(h)
 
     # --------------------------------------------------------- step player
@@ -821,6 +1040,21 @@ class CPUSchedulerApp(QMainWindow):
             QMessageBox.warning(self, "Cannot compare", str(e))
             return
         self.all_outputs = outs
+        self._refresh_comparison_view()
+        self.tabs.setCurrentIndex(3)
+        self.statusBar().showMessage(f"Compared all {len(outs)} algorithms on your processes.")
+
+    def _refresh_comparison_view(self):
+        if not self.all_outputs:
+            return
+        flt = self.cmp_mode_filter.currentData()
+        if flt == "preemptive":
+            outs = {k: o for k, o in self.all_outputs.items() if is_preemptive_mode(o.mode)}
+        elif flt == "non_preemptive":
+            outs = {k: o for k, o in self.all_outputs.items() if not is_preemptive_mode(o.mode)}
+        else:
+            outs = self.all_outputs
+
         rows = comparison_rows(outs)
         self._cmp_rows = rows
         t = self.cmp_table
@@ -828,7 +1062,8 @@ class CPUSchedulerApp(QMainWindow):
         for i, x in enumerate(rows, start=1):
             r = t.rowCount()
             t.insertRow(r)
-            vals = [i, x["name"], x["mode"], x["avg_wt"], x["avg_tat"], x["avg_rt"], x["util"], x["cs"], x["end"]]
+            vals = [i, x["name"], x["mode"], x["score"], x["avg_wt"], x["avg_tat"], x["avg_rt"],
+                    x["util"], x["cs"], x["cs_overhead"], x["end"]]
             for c, v in enumerate(vals):
                 it = ro_item(v if c in (1, 2) else _fmt(v), c not in (1, 2))
                 if c == 1:
@@ -838,11 +1073,40 @@ class CPUSchedulerApp(QMainWindow):
                 if i == 1:
                     it.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
                 t.setItem(r, c, it)
-        self.cmp_text.setText("<br>".join("• " + s for s in comparison_text(rows)) +
-                              "<br><i>Ranking is by average waiting time. ★ marks the best value in the chart.</i>")
+        t.setColumnWidth(1, max(265, t.sizeHintForColumn(1) + 18))
+        t.resizeRowsToContents()
+
+        rec = best_algorithm_analysis(rows)
+        if rec:
+            best = rec["overall"]
+            col = algo_color(best["key"])
+            self._best_accent = col
+            self._style_best_card()
+            self.best_score_lbl.setText(f"Composite Score: {_fmt(best['score'])} / 100")
+            self.best_title.setText(best["name"])
+            self.best_mode_pill.setText(best["mode"])
+            self.best_mode_pill.setStyleSheet(
+                f"background:{col}; color:{text_color_for(col)}; padding:2px 10px; "
+                f"border-radius:10px; font-size:11px; font-weight:700;")
+            self.best_mode_pill.setVisible(True)
+            self.best_stats.setText(
+                f"<b>Avg WT:</b> {_fmt(best['avg_wt'])} &nbsp;·&nbsp; "
+                f"<b>Avg TAT:</b> {_fmt(best['avg_tat'])} &nbsp;·&nbsp; "
+                f"<b>Avg RT:</b> {_fmt(best['avg_rt'])} &nbsp;·&nbsp; "
+                f"<b>CPU %:</b> {_fmt(best['util'])}% &nbsp;·&nbsp; "
+                f"<b>CS Overhead:</b> {_fmt(best['cs_overhead'])} ({best['cs']} switches)")
+            self.best_stats.setVisible(True)
+            self.best_reason.setText(f"Why it won: {rec['reason']}")
+            self.best_reason.setVisible(True)
+            self.best_workloads.setText(
+                f"<b>Low Latency / Interactive:</b> {rec['interactive_reason']} &nbsp;|&nbsp; "
+                f"<b>Batch / Throughput:</b> {rec['batch_reason']}")
+            self.best_workloads.setVisible(True)
+            self.cmp_text.setText(
+                "<br>".join("• " + s for s in comparison_text(rows)) +
+                "<br><i>Ranked by composite normalized score (Avg WT, Avg TAT, Avg RT, CPU %, CS Overhead). "
+                "★ marks the best value in the chart.</i>")
         self._draw_compare_chart()
-        self.tabs.setCurrentIndex(3)
-        self.statusBar().showMessage("Compared all 15 algorithms on your processes.")
 
     def _draw_compare_chart(self):
         if not getattr(self, "_cmp_rows", None) or not self.all_outputs:
@@ -896,7 +1160,8 @@ class CPUSchedulerApp(QMainWindow):
     # --------------------------------------------------------------- reset
     def reset_results(self):
         self.timer.stop()
-        self.out, self.all_outputs, self.step_idx = None, None, -1
+        self.out, self.all_outputs, self._cmp_rows, self.step_idx = None, None, None, -1
+        self._best_accent = None
         self.chip.setText("No result yet")
         self.chip.setStyleSheet("")
         self.opt_label.setText("")
@@ -910,6 +1175,13 @@ class CPUSchedulerApp(QMainWindow):
         self.detail.setText("Run an algorithm, then step through every decision here.")
         self.step_label.setText("Step - / -")
         self.bars.set_data([])
+        self.best_score_lbl.setText("")
+        self.best_title.setText("Press “Compare all algorithms” to identify the best algorithm for your processes.")
+        self.best_mode_pill.setVisible(False)
+        self.best_stats.setVisible(False)
+        self.best_reason.setVisible(False)
+        self.best_workloads.setVisible(False)
+        self._style_best_card()
         self.cmp_text.setText("Press “Compare all algorithms” to see which one performs best on your processes.")
         self.statusBar().showMessage("Results cleared.")
 
