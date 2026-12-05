@@ -3,7 +3,7 @@
 </p>
 
 # CPU Scheduling Simulator
-
+ff
 A desktop application for learning and comparing CPU scheduling algorithms. Built with Python and PyQt6, it provides process configuration, step-by-step simulation, Gantt charts, performance metrics, algorithm comparison, and import/export tools.
 
 ## Goal
